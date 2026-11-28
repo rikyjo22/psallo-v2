@@ -4708,6 +4708,7 @@
   }
 
   function renderFullScoreImage() {
+    scoreImageDialog.classList.toggle('is-pre-worship', scoreImageMode === 'score' && Boolean(currentPreviewSong?.preWorship));
     const file = activeScoreFiles[activeScoreIndex];
     const onlineUrls = scoreImageOnlineCandidates(file);
     if (!scoreImageLocalUrl(file) && !scoreImageId(file) && !onlineUrls.length) return;

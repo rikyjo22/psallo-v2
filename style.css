@@ -1871,6 +1871,9 @@ button.my-song-upload-cancel[hidden]{display:none!important}
 #reference-dialog #reference-close{border:2px solid #71368a!important;box-shadow:0 0 0 1px #71368a;font-size:20px;font-weight:900;-webkit-text-stroke:.7px currentColor}
 
 .key-watermark-settings-button{grid-column:1/-1;justify-self:start;min-height:36px}
+
+.score-image-dialog.is-pre-worship{background:#3b2f21}
+.score-image-dialog.is-pre-worship::backdrop{background:#241a10f2}
 @media(max-width:600px){.key-watermark-settings-button{width:100%;justify-self:stretch}}
 
 /* Watermark lines for key, music type, and schedule note. */
