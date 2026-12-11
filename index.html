@@ -91,6 +91,7 @@
       <div class="library-heading">
         <div class="library-title-group"><div><h2 id="library-title">Koleksi lagu <span id="song-count" class="count-pill">&#8230;</span></h2></div><p id="sync-status" class="sync-status" role="status" aria-live="polite">Memuat data&#8230;</p></div>
         <div class="library-actions">
+          <button id="install-app-button" class="install-app-button" type="button" hidden><span aria-hidden="true">⇩</span><span>Install</span></button>
           <button id="refresh-button" class="refresh-button" type="button" aria-label="Perbarui data dari database" title="Perbarui data dari database"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M5.6 9A7 7 0 0 1 18 6.5L20 12M4 12l2 5.5A7 7 0 0 0 18.4 15"/></svg></span><span>Perbarui data</span></button>
         </div>
       </div>
@@ -173,6 +174,9 @@
         <div class="offline-reset-confirm-actions"><button id="cancel-offline-reset" class="offline-reset-cancel" type="button">Batal</button><button id="confirm-offline-reset" class="create-schedule-button" type="button">Ya, perbarui data</button></div>
       </section>
     </dialog>
+    <dialog id="install-app-dialog" class="install-app-dialog" aria-labelledby="install-app-title">
+      <section class="install-app-card"><button id="close-install-app-dialog" class="close-button" type="button" aria-label="Tutup">&#215;</button><p class="eyebrow">PSALLO DI PERANGKAT</p><h2 id="install-app-title">Pasang aplikasi Psallo</h2><p id="install-app-message">Tambahkan Psallo ke layar utama agar mudah dibuka seperti aplikasi.</p><ol id="install-app-steps"></ol><button id="install-app-dialog-action" class="create-schedule-button" type="button" hidden>Buka aplikasi Psallo</button></section>
+    </dialog>
     <dialog id="key-watermark-dialog" class="key-watermark-dialog" aria-labelledby="key-watermark-title">
       <form id="key-watermark-form" class="key-watermark-card">
         <header class="key-watermark-header"><div><p class="eyebrow">PENGATURAN PARTITUR</p><h2 id="key-watermark-title">Watermark</h2></div><button id="close-key-watermark" class="close-button" type="button" aria-label="Tutup pengaturan">&#215;</button></header>
@@ -245,7 +249,7 @@
             <button id="transpose-up" type="button" aria-label="Naikkan nada dasar setengah nada">+</button>
           </div>
         </div>
-        <div class="reader-navigation"><button id="previous-song" type="button" aria-label="Lagu sebelumnya">&#8249;</button><button id="next-song" type="button" aria-label="Lagu berikutnya">&#8250;</button></div>
+        <div class="reader-navigation"><button id="previous-song" type="button" aria-label="Lagu sebelumnya"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button><button id="next-song" type="button" aria-label="Lagu berikutnya"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div>
       </div>
       <section id="score-section" class="score-section" aria-label="Gambar partitur" hidden>
         <div id="score-carousel-controls" class="score-carousel-controls" hidden>

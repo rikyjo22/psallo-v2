@@ -5,6 +5,7 @@
   // Pemutaran file Drive memakai endpoint media yang tersedia di backend manager.
   const API_URL = 'https://script.google.com/macros/s/AKfycbwVEY2kHBVjDSYYA5trip1IyOGk9QaqnBlhyn8DrVoFJHwZoeu4VcOJmJT3WOyUssIHIQ/exec';
   const CACHE_KEY = 'song-book:songs:v4';
+  const COLLECTION_CHANGE_BADGES_KEY = 'song-book:collection-change-badges:v1';
   const VISIBLE_SONG_TAGS_CACHE_KEY = 'song-book:visible-tags:v1';
   const ACTIVE_TAG_FILTERS_KEY = 'song-book:active-tag-filters:v1';
   const SCHEDULE_KEY = 'song-book:worship-schedules:v1';
@@ -65,6 +66,75 @@
   const appToast = document.getElementById('app-toast');
   const appToastHome = appToast?.parentElement || document.body;
   let appToastTimer = 0;
+  const installAppButton = document.getElementById('install-app-button');
+  const installAppDialog = document.getElementById('install-app-dialog');
+  const INSTALLED_APP_SEEN_KEY = 'song-book:installed-app-seen:v1';
+  let deferredInstallPrompt = null;
+  const isStandaloneApp = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const isAppleMobile = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroidDevice = /Android/i.test(navigator.userAgent);
+  let installedAppWasSeen = false;
+  try { installedAppWasSeen = localStorage.getItem(INSTALLED_APP_SEEN_KEY) === '1'; } catch (error) {}
+  if (isStandaloneApp) {
+    try { localStorage.setItem(INSTALLED_APP_SEEN_KEY, '1'); } catch (error) {}
+    installAppButton.hidden = true;
+  } else if (installedAppWasSeen) {
+    installAppButton.hidden = true;
+    window.addEventListener('load', () => {
+      const message = document.getElementById('install-app-message');
+      const steps = document.getElementById('install-app-steps');
+      message.textContent = 'Aplikasi Psallo sudah pernah dibuka sebagai aplikasi di perangkat ini. Tutup browser, lalu buka Psallo dari ikon aplikasi di layar utama.';
+      steps.hidden = true;
+      document.getElementById('install-app-dialog-action').hidden = true;
+      installAppDialog.showModal();
+    }, { once: true });
+  } else if (isAppleMobile || isAndroidDevice) {
+    installAppButton.hidden = false;
+  }
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    if (isAndroidDevice && !isStandaloneApp && !installedAppWasSeen) installAppButton.hidden = false;
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    installedAppWasSeen = true;
+    installAppButton.hidden = true;
+    try { localStorage.setItem(INSTALLED_APP_SEEN_KEY, '1'); } catch (error) {}
+    if (!isStandaloneApp) {
+      document.getElementById('install-app-message').textContent = 'Psallo sudah terpasang. Tutup browser, lalu buka Psallo dari ikon aplikasi di layar utama.';
+      document.getElementById('install-app-steps').hidden = true;
+      document.getElementById('install-app-dialog-action').hidden = true;
+      installAppDialog.showModal();
+    }
+  });
+  installAppButton.addEventListener('click', async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const result = await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      if (result.outcome === 'accepted') installAppButton.hidden = true;
+      return;
+    }
+    const message = document.getElementById('install-app-message');
+    const steps = document.getElementById('install-app-steps');
+    steps.replaceChildren();
+    document.getElementById('install-app-dialog-action').hidden = true;
+    if (isAppleMobile) {
+      message.textContent = 'Di Safari, buka menu Bagikan lalu pilih “Tambahkan ke Layar Utama”.';
+      ['Ketuk tombol Bagikan di Safari.', 'Pilih “Tambahkan ke Layar Utama”.', 'Ketuk “Tambah” untuk memasang Psallo.'].forEach((step) => {
+        const item = document.createElement('li'); item.textContent = step; steps.append(item);
+      });
+    } else {
+      message.textContent = 'Buka menu browser, lalu pilih “Instal aplikasi” atau “Tambahkan ke layar utama”.';
+      ['Ketuk menu ⋮ di Chrome.', 'Pilih “Instal aplikasi” atau “Tambahkan ke layar utama”.', 'Ikuti konfirmasi pemasangan.'].forEach((step) => {
+        const item = document.createElement('li'); item.textContent = step; steps.append(item);
+      });
+    }
+    steps.hidden = false;
+    installAppDialog.showModal();
+  });
+  document.getElementById('close-install-app-dialog').addEventListener('click', () => installAppDialog.close());
   const uploadMySongsButton = document.getElementById('upload-my-songs');
   const cancelMySongUploadButton = document.getElementById('cancel-my-song-upload');
   const mySongUploadAccessDialog = document.getElementById('my-song-upload-access-dialog');
@@ -146,6 +216,9 @@
   let collectionCardSource = null;
   let collectionCardSort = '';
   let collectionCardRecords = [];
+  const collectionChangeBadges = new Map();
+  let collectionChangeBadgesExpiresAt = 0;
+  let collectionChangeBadgesTimer = 0;
   let collectionVisibleRecords = [];
   let collectionVirtualMode = false;
   let collectionWindowStart = -1;
@@ -185,6 +258,7 @@
   let cacheAvailable = false;
   let cachedSongsUpdatedAt = null;
   let isLoadingSongs = false;
+  loadCollectionChangeBadges();
   let schedules = [];
   let schedulesDisabled = false;
   let scheduleTitleBeforeEdit = null;
@@ -942,6 +1016,7 @@
 
   function loadSongs(forceFresh = false, trackRefresh = true) {
     if (isLoadingSongs) return;
+    const refreshRequestedAt = Date.now();
     isLoadingSongs = true;
     setSyncStatus('Mengambil data terbaru dari database...');
     refreshButton.disabled = true;
@@ -972,7 +1047,11 @@
         if (!cacheAvailable) setStatus((result && result.error) || 'Apps Script gagal mengirim daftar lagu.');
         return;
       }
-      songs = Array.isArray(result.songs) ? result.songs : [];
+      const nextSongs = Array.isArray(result.songs) ? result.songs : [];
+      if (forceFresh && trackRefresh && cacheAvailable && songs.length) {
+        updateCollectionChangeBadges(songs, nextSongs, refreshRequestedAt);
+      }
+      songs = nextSongs;
       songs.sort(compareSongs);
       if (forceFresh && trackRefresh && readProfileUserName()) {
         trackSuccessfulAction('collection_refresh_success', {
@@ -2661,6 +2740,93 @@
     return numberOrder || String(a.title || '').localeCompare(String(b.title || ''), 'id', { sensitivity: 'base' });
   }
 
+  function collectionSongKey(song) {
+    if (song && song.id !== undefined && song.id !== null && String(song.id)) return String(song.id);
+    return `${song?.category || ''}|${song?.number || ''}|${displaySongTitle(song)}`;
+  }
+
+  function collectionSongFingerprint(song) {
+    const ignoredKeys = new Set(['updatedat', 'updated_at', 'localupdatedat', 'storedat']);
+    const stableValue = (value) => {
+      if (Array.isArray(value)) return value.map(stableValue);
+      if (!value || typeof value !== 'object') return value;
+      return Object.keys(value).sort().reduce((result, key) => {
+        if (!ignoredKeys.has(key.toLowerCase())) result[key] = stableValue(value[key]);
+        return result;
+      }, {});
+    };
+    try { return JSON.stringify(stableValue(song)); } catch (error) { return ''; }
+  }
+
+  function persistCollectionChangeBadges() {
+    try {
+      if (!collectionChangeBadges.size || collectionChangeBadgesExpiresAt <= Date.now()) {
+        localStorage.removeItem(COLLECTION_CHANGE_BADGES_KEY);
+        return;
+      }
+      localStorage.setItem(COLLECTION_CHANGE_BADGES_KEY, JSON.stringify({
+        expiresAt: collectionChangeBadgesExpiresAt,
+        changes: Object.fromEntries(collectionChangeBadges)
+      }));
+    } catch (error) {}
+  }
+
+  function expireCollectionChangeBadges() {
+    if (!collectionChangeBadges.size || Date.now() < collectionChangeBadgesExpiresAt) return;
+    collectionChangeBadges.clear();
+    collectionChangeBadgesExpiresAt = 0;
+    window.clearTimeout(collectionChangeBadgesTimer);
+    collectionCardSource = null;
+    persistCollectionChangeBadges();
+  }
+
+  function scheduleCollectionChangeBadgeExpiry() {
+    window.clearTimeout(collectionChangeBadgesTimer);
+    if (!collectionChangeBadges.size) return;
+    const delay = Math.max(0, collectionChangeBadgesExpiresAt - Date.now());
+    collectionChangeBadgesTimer = window.setTimeout(() => {
+      expireCollectionChangeBadges();
+      renderList();
+    }, delay);
+  }
+
+  function loadCollectionChangeBadges() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(COLLECTION_CHANGE_BADGES_KEY) || 'null');
+      if (!saved || !saved.changes || Number(saved.expiresAt) <= Date.now()) {
+        localStorage.removeItem(COLLECTION_CHANGE_BADGES_KEY);
+        return;
+      }
+      collectionChangeBadgesExpiresAt = Number(saved.expiresAt);
+      Object.entries(saved.changes).forEach(([id, type]) => {
+        if (type === 'new' || type === 'updated') collectionChangeBadges.set(id, type);
+      });
+      scheduleCollectionChangeBadgeExpiry();
+    } catch (error) {}
+  }
+
+  function updateCollectionChangeBadges(previousSongs, nextSongs, refreshRequestedAt) {
+    const previousById = new Map(previousSongs.map((song) => [collectionSongKey(song), song]));
+    const nextBadges = new Map();
+    nextSongs.forEach((song) => {
+      const id = collectionSongKey(song);
+      const previous = previousById.get(id);
+      if (!previous) nextBadges.set(id, 'new');
+      else if (collectionSongFingerprint(previous) !== collectionSongFingerprint(song)) nextBadges.set(id, 'updated');
+    });
+    collectionChangeBadges.clear();
+    nextBadges.forEach((type, id) => collectionChangeBadges.set(id, type));
+    collectionChangeBadgesExpiresAt = collectionChangeBadges.size ? refreshRequestedAt + 60 * 60 * 1000 : 0;
+    collectionCardSource = null;
+    persistCollectionChangeBadges();
+    scheduleCollectionChangeBadgeExpiry();
+  }
+
+  function collectionChangeBadge(song) {
+    expireCollectionChangeBadges();
+    return collectionChangeBadges.get(collectionSongKey(song)) || '';
+  }
+
   function compareSongNumbers(a, b) {
     const aNumber = displaySongNumber(a.number);
     const bNumber = displaySongNumber(b.number);
@@ -2684,11 +2850,17 @@
 
   function sortSongsForDisplay(list, mode) {
     const sorted = [...list];
-    if (mode === 'title-asc') return sorted.sort(compareSongTitles);
-    if (mode === 'title-desc') return sorted.sort((a, b) => compareSongTitles(b, a));
-    if (mode === 'number-desc') return sorted.sort((a, b) => compareSongNumbers(b, a));
-    if (mode === 'last-update') return sorted.sort((a, b) => songInputTime(b) - songInputTime(a) || compareSongNumbers(a, b));
-    return sorted.sort(compareSongNumbers);
+    let comparator = compareSongNumbers;
+    if (mode === 'title-asc') comparator = compareSongTitles;
+    else if (mode === 'title-desc') comparator = (a, b) => compareSongTitles(b, a);
+    else if (mode === 'number-desc') comparator = (a, b) => compareSongNumbers(b, a);
+    else if (mode === 'last-update') comparator = (a, b) => songInputTime(b) - songInputTime(a) || compareSongNumbers(a, b);
+    expireCollectionChangeBadges();
+    return sorted.sort((a, b) => {
+      const aChanged = collectionChangeBadges.has(collectionSongKey(a));
+      const bChanged = collectionChangeBadges.has(collectionSongKey(b));
+      return Number(bChanged) - Number(aChanged) || comparator(a, b);
+    });
   }
 
   function buildFilters() {
@@ -2799,7 +2971,9 @@
     openButton.dataset.openCollectionSong = String(song.id);
     const referenceCount = songReferenceCount(song);
     openButton.setAttribute('aria-label', `Buka ${song.category} ${displaySongNumber(song.number)}, ${song.title}${referenceCount ? `, ${referenceCount} referensi` : ''}`);
-    openButton.innerHTML = `${songIndex}<span class="song-details"><span class="song-title">${escapeText(displaySongTitle(song))}</span><span class="song-subtitle">${songMeta}</span></span><span class="song-open" aria-hidden="true">&#8250;</span>`;
+    const changeType = collectionChangeBadge(song);
+    const changeBadge = changeType ? `<span class="song-change-badge ${changeType === 'new' ? 'is-new' : 'is-updated'}">${changeType === 'new' ? 'Lagu baru!' : 'Data Lagu diperbarui!'}</span>` : '';
+    openButton.innerHTML = `${songIndex}<span class="song-details"><span class="song-title">${escapeText(displaySongTitle(song))}</span>${changeBadge}<span class="song-subtitle">${songMeta}</span></span><span class="song-open" aria-hidden="true">&#8250;</span>`;
     card.append(openButton);
     const quickActions = document.createElement('span');
     quickActions.className = 'song-card-quick-actions';
@@ -2936,6 +3110,7 @@
   }
 
   function renderList(options = {}) {
+    expireCollectionChangeBadges();
     const renderLocalSongs = options.renderLocalSongs !== false;
     if (!isSidebarViewActive('collection') && !options.allowInactive) {
       return;
@@ -5799,6 +5974,8 @@
     void preloadReferenceMedia(list);
     const requestId = ++referenceOpenRequestId;
     const refDialog = document.getElementById('reference-dialog');
+    window.clearTimeout(referenceDimTimer);
+    refDialog.classList.remove('is-dimmed');
     const tabs = document.getElementById('reference-tabs');
     tabs.replaceChildren();
     list.forEach((reference, index) => {
@@ -5944,6 +6121,8 @@
     window.clearInterval(referenceSeekPoll);
     referenceSeekPoll = 0;
     const refDialog = document.getElementById('reference-dialog');
+    window.clearTimeout(referenceDimTimer);
+    refDialog.classList.remove('is-dimmed');
     refDialog.classList.remove('is-minimized');
     hideReferenceFloating(refDialog);
   }
@@ -6010,6 +6189,17 @@
     if (referenceEmbed) { referenceEmbedPlaying = false; referenceMedia.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: 'pauseVideo', args: [] }), '*'); }
     else if (typeof referenceMedia.pause === 'function') referenceMedia.pause();
   });
+  let referenceDimTimer = 0;
+  const resetReferenceDimTimer = () => {
+    const refDialog = document.getElementById('reference-dialog');
+    window.clearTimeout(referenceDimTimer);
+    refDialog.classList.remove('is-dimmed');
+    if (!refDialog.hidden && refDialog.classList.contains('is-minimized')) {
+      referenceDimTimer = window.setTimeout(() => {
+        if (!refDialog.hidden && refDialog.classList.contains('is-minimized')) refDialog.classList.add('is-dimmed');
+      }, 3000);
+    }
+  };
   document.getElementById('reference-minimize').addEventListener('click', () => {
     const refDialog = document.getElementById('reference-dialog');
     const isMinimized = !refDialog.classList.contains('is-minimized');
@@ -6019,6 +6209,8 @@
     button.setAttribute('aria-label', isMinimized ? 'Tampilan lengkap' : 'Tampilan ringkas');
     button.title = isMinimized ? 'Tampilan lengkap' : 'Tampilan ringkas';
     if (!isMinimized) {
+      window.clearTimeout(referenceDimTimer);
+      refDialog.classList.remove('is-dimmed');
       refDialog.style.left = '';
       refDialog.style.top = '';
       refDialog.style.right = '';
@@ -6028,12 +6220,14 @@
       return;
     }
     showReferenceFloating(refDialog);
+    resetReferenceDimTimer();
   });
   const referenceHeader = document.querySelector('#reference-dialog .reference-header');
   let referenceDrag = null;
   referenceHeader.addEventListener('pointerdown', (event) => {
     const refDialog = document.getElementById('reference-dialog');
     if (refDialog.hidden || !refDialog.classList.contains('is-minimized') || event.target.closest('button, input')) return;
+    resetReferenceDimTimer();
     const rect = refDialog.getBoundingClientRect();
     refDialog.style.left = rect.left + 'px';
     refDialog.style.top = rect.top + 'px';
@@ -6051,14 +6245,16 @@
     const maxTop = Math.max(0, window.innerHeight - refDialog.offsetHeight);
     refDialog.style.left = Math.max(0, Math.min(maxLeft, referenceDrag.left + event.clientX - referenceDrag.x)) + 'px';
     refDialog.style.top = Math.max(0, Math.min(maxTop, referenceDrag.top + event.clientY - referenceDrag.y)) + 'px';
+    resetReferenceDimTimer();
   });
   referenceHeader.addEventListener('pointerup', (event) => {
     if (referenceDrag && event.pointerId === referenceDrag.id) {
       referenceHeader.releasePointerCapture(event.pointerId);
       referenceDrag = null;
+      resetReferenceDimTimer();
     }
   });
-  referenceHeader.addEventListener('pointercancel', () => { referenceDrag = null; });
+  referenceHeader.addEventListener('pointercancel', () => { referenceDrag = null; resetReferenceDimTimer(); });
   const referenceTopLayerObserver = new MutationObserver((mutations) => {
     if (!mutations.some((mutation) => mutation.target instanceof HTMLDialogElement)) return;
     const refDialog = document.getElementById('reference-dialog');
