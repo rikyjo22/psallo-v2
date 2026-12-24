@@ -3,7 +3,7 @@
 
   const HTML_ESCAPE_MAP = Object.freeze({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' });
   // Pemutaran file Drive memakai endpoint media yang tersedia di backend manager.
-  const API_URL = 'https://script.google.com/macros/s/AKfycbwVEY2kHBVjDSYYA5trip1IyOGk9QaqnBlhyn8DrVoFJHwZoeu4VcOJmJT3WOyUssIHIQ/exec';
+  const API_URL = 'https://script.google.com/macros/s/AKfycbwl56MM0eGSevZr3XO38C4pqOqzjDr9m01zMliuMd71v6Xpde2VCR00mvVBvcbn5Rvwgw/exec';
   const CACHE_KEY = 'song-book:songs:v4';
   const COLLECTION_CHANGE_BADGES_KEY = 'song-book:collection-change-badges:v1';
   const VISIBLE_SONG_TAGS_CACHE_KEY = 'song-book:visible-tags:v1';
@@ -267,6 +267,7 @@
   let dragPointerId = null;
   let editingEntry = null;
   let viewedScheduleId = '';
+  let editingScheduleSectionId = '';
   let scheduleIntroRequestId = 0;
   let scheduleIntroCameraStream = null;
   let capturedScheduleIntroFile = null;
@@ -299,7 +300,7 @@
   let shareTimer = 0;
   let sharePullerSyncInFlight = false;
   let lastSharePullerSyncAt = 0;
-  let activeScheduleShare = readActiveScheduleShare();
+  let activeScheduleShares = readActiveScheduleShares();
   const scheduleImageObjectUrls = new Map();
   const offlineImageObjectUrls = new Map();
   const offlineImageKeys = new Set();
@@ -307,7 +308,6 @@
   let offlineImageCacheLoaded = false;
   let offlineImageCacheLoadPromise = null;
   let offlineImageDownloadInFlight = false;
-  let shareExpiresAt = activeScheduleShare ? activeScheduleShare.expiresAt : 0;
 
   const instrumentProfileButton = document.getElementById('instrument-filter-open');
   const profileSaveButton = document.getElementById('apply-instrument-filter');
@@ -1359,19 +1359,50 @@
     catch (error) { console.warn('Cache intro jadwal tidak dapat disimpan:', error); }
   }
 
-  function readActiveScheduleShare() {
+  function readActiveScheduleShares() {
     try {
-      const share = JSON.parse(localStorage.getItem(ACTIVE_SCHEDULE_SHARE_KEY) || 'null');
-      if (!share || !/^[A-Z0-9]{3}$/.test(String(share.code || '')) || !share.scheduleId || !Number.isFinite(Number(share.expiresAt))) return null;
-      return { scheduleId: String(share.scheduleId), code: String(share.code), expiresAt: Number(share.expiresAt) };
-    } catch (error) { return null; }
+      const saved = JSON.parse(localStorage.getItem(ACTIVE_SCHEDULE_SHARE_KEY) || 'null');
+      const entries = Array.isArray(saved) ? saved : (saved ? [saved] : []);
+      return entries.filter((share) => share && /^[A-Z0-9]{3}$/.test(String(share.code || '')) && share.scheduleId && Number.isFinite(Number(share.expiresAt)))
+        .map((share) => ({ scheduleId: String(share.scheduleId), code: String(share.code), expiresAt: Number(share.expiresAt) }));
+    } catch (error) { return []; }
   }
 
   function persistActiveScheduleShare() {
     try {
-      if (activeScheduleShare) localStorage.setItem(ACTIVE_SCHEDULE_SHARE_KEY, JSON.stringify(activeScheduleShare));
+      if (activeScheduleShares.length) localStorage.setItem(ACTIVE_SCHEDULE_SHARE_KEY, JSON.stringify(activeScheduleShares));
       else localStorage.removeItem(ACTIVE_SCHEDULE_SHARE_KEY);
     } catch (error) { console.warn('Status berbagi tidak dapat disimpan di perangkat ini:', error); }
+  }
+
+  function reorderScheduleSongsBySections(schedule) {
+    if (!schedule || !Array.isArray(schedule.songs)) return;
+    const sectionOrder = new Map((schedule.sections || []).map((section, index) => [section.id, index]));
+    schedule.songs.forEach((entry) => {
+      if (entry.sectionId && !sectionOrder.has(entry.sectionId)) entry.sectionId = '';
+    });
+    schedule.songs = schedule.songs.map((entry, index) => ({ entry, index }))
+      .sort((a, b) => {
+        const aGroup = a.entry.sectionId ? sectionOrder.get(a.entry.sectionId) + 1 : 0;
+        const bGroup = b.entry.sectionId ? sectionOrder.get(b.entry.sectionId) + 1 : 0;
+        return aGroup - bGroup || a.index - b.index;
+      }).map(({ entry }) => entry);
+  }
+
+  function defaultScheduleSectionColor(title) {
+    return ({ 'Pra-Ibadah': '#83a8d2', Ibadah: '#77a77e', 'Setelah Ibadah': '#d6a35f' })[String(title || '').trim()] || '#a88ac7';
+  }
+
+  function normalizeScheduleSectionColor(color, title) {
+    const value = String(color || '').trim();
+    return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : defaultScheduleSectionColor(title);
+  }
+
+  function ensureDefaultWorshipSection(schedule) {
+    if (!schedule || !Array.isArray(schedule.songs) || !Array.isArray(schedule.sections) || schedule.sections.length || !schedule.songs.length) return;
+    const section = { id: `section_default_${schedule.id}`, title: 'Ibadah', color: defaultScheduleSectionColor('Ibadah') };
+    schedule.sections.push(section);
+    schedule.songs.forEach((entry) => { entry.sectionId = section.id; });
   }
 
   function loadSchedules() {
@@ -1387,8 +1418,13 @@
         isOpen: Boolean(item.isOpen),
         sharedIntro: item.sharedIntro && typeof item.sharedIntro === 'object' ? item.sharedIntro : null,
         pulledBy: Array.isArray(item.pulledBy) ? item.pulledBy.map((name) => String(name || '').trim()).filter(Boolean) : [],
-        songs: Array.isArray(item.songs) ? item.songs.filter((song) => song && typeof song.id === 'string').map((song, index) => ({ ...song, entryId: String(song.entryId || `entry_legacy_${item.id}_${index}`), contentHtml: String(song.contentHtml || ''), note: normalizeScheduleNote(song.note), overrides: song.overrides && typeof song.overrides === 'object' ? song.overrides : {} })) : []
+        sections: Array.isArray(item.sections) ? item.sections.filter((section) => section && typeof section.id === 'string' && String(section.title || '').trim()).map((section) => { const title = String(section.title).trim(); return { id: String(section.id), title, color: normalizeScheduleSectionColor(section.color, title) }; }) : [],
+        songs: Array.isArray(item.songs) ? item.songs.filter((song) => song && typeof song.id === 'string').map((song, index) => ({ ...song, entryId: String(song.entryId || `entry_legacy_${item.id}_${index}`), contentHtml: String(song.contentHtml || ''), note: normalizeScheduleNote(song.note), sectionId: String(song.sectionId || ''), overrides: song.overrides && typeof song.overrides === 'object' ? song.overrides : {} })) : []
       })) : [];
+      schedules.forEach((schedule) => {
+        ensureDefaultWorshipSection(schedule);
+        reorderScheduleSongsBySections(schedule);
+      });
       activeScheduleId = localStorage.getItem(ACTIVE_SCHEDULE_KEY) || '';
       schedulesDisabled = localStorage.getItem(SCHEDULES_DISABLED_KEY) === '1';
       if (schedulesDisabled) activeScheduleId = '';
@@ -1512,35 +1548,41 @@
         : 'Pilih jadwal';
       options.querySelector(`[data-schedule-id="${select.value}"]`)?.setAttribute('aria-selected', 'true');
     } else label.textContent = 'Belum ada jadwal';
-    document.getElementById('share-schedule-submit').disabled = !schedules.length;
+    renderShareButtonState();
   }
 
   function updateShareCountdown() {
-    if (!activeScheduleShare) return;
-    shareExpiresAt = activeScheduleShare.expiresAt;
-    const remaining = Math.max(0, Math.ceil((shareExpiresAt - Date.now()) / 1000));
-    const countdown = formatShareCountdown(remaining);
-    document.getElementById('share-countdown').textContent = countdown;
-    const cardCountdown = scheduleList.querySelector(`[data-schedule-share-countdown="${CSS.escape(activeScheduleShare.scheduleId)}"]`);
-    if (cardCountdown) cardCountdown.textContent = countdown;
+    if (!activeScheduleShares.length) return;
+    const now = Date.now();
+    const expired = activeScheduleShares.filter((share) => share.expiresAt <= now);
+    expired.forEach((share) => stopSharing(true, share.code));
+    activeScheduleShares.forEach((share) => {
+      const countdown = formatShareCountdown(Math.max(0, Math.ceil((share.expiresAt - now) / 1000)));
+      const cardCountdown = scheduleList.querySelector(`[data-schedule-share-countdown="${CSS.escape(share.scheduleId)}"]`);
+      if (cardCountdown) cardCountdown.textContent = countdown;
+      const card = scheduleList.querySelector(`[data-schedule-id="${CSS.escape(share.scheduleId)}"]`);
+      card?.querySelector('[data-schedule-share-copy]')?.setAttribute('aria-label', `Salin kode ${share.code}`);
+      if (document.getElementById('share-code').textContent === share.code) document.getElementById('share-countdown').textContent = countdown;
+    });
     renderShareButtonState();
-    if (remaining && Date.now() - lastSharePullerSyncAt >= 5000) syncSchedulePullers();
-    if (!remaining) stopSharing(true);
+    if (now - lastSharePullerSyncAt >= 5000) syncSchedulePullers();
   }
 
   async function syncSchedulePullers() {
-    if (!activeScheduleShare || sharePullerSyncInFlight) return;
+    if (!activeScheduleShares.length || sharePullerSyncInFlight) return;
     sharePullerSyncInFlight = true;
     lastSharePullerSyncAt = Date.now();
     try {
-      const result = await callScheduleApi('getScheduleShareStatus', { code: activeScheduleShare.code });
-      const schedule = schedules.find((item) => item.id === activeScheduleShare.scheduleId);
-      const pulledBy = Array.isArray(result.pulledBy) ? result.pulledBy.map((name) => String(name || '').trim()).filter(Boolean) : [];
-      if (schedule && JSON.stringify(schedule.pulledBy || []) !== JSON.stringify(pulledBy)) {
-        schedule.pulledBy = pulledBy;
-        saveSchedules();
-        renderSchedules();
+      for (const share of activeScheduleShares.slice()) {
+        try {
+          const result = await callScheduleApi('getScheduleShareStatus', { code: share.code });
+          const schedule = schedules.find((item) => item.id === share.scheduleId);
+          const pulledBy = Array.isArray(result.pulledBy) ? result.pulledBy.map((name) => String(name || '').trim()).filter(Boolean) : [];
+          if (schedule && JSON.stringify(schedule.pulledBy || []) !== JSON.stringify(pulledBy)) schedule.pulledBy = pulledBy;
+        } catch (error) { if (share.expiresAt <= Date.now()) stopSharing(true, share.code); }
       }
+      saveSchedules();
+      renderSchedules();
     } catch (error) {
       // Status penerima bersifat tambahan; jangan mengganggu jadwal yang sedang dibagikan.
       console.warn('Status penarik jadwal tidak dapat disinkronkan:', error);
@@ -1556,21 +1598,41 @@
     return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   }
 
-  function renderShareButtonState() {
-    const button = document.getElementById('share-schedule-open');
-    const isActive = Boolean(activeScheduleShare && activeScheduleShare.expiresAt > Date.now());
-    button.textContent = isActive ? `Berhenti bagikan (${activeScheduleShare.code})` : 'Bagikan jadwal';
-    button.classList.toggle('is-sharing', isActive);
-    button.setAttribute('aria-label', isActive ? `Berhenti membagikan jadwal dengan kode ${activeScheduleShare.code}` : 'Bagikan jadwal');
-    document.getElementById('share-schedule-submit').disabled = isActive || !schedules.length;
+  async function copyScheduleShareCode(value) {
+    const code = String(value || '').trim();
+    if (!/^[A-Z0-9]{3}$/.test(code)) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      document.getElementById('share-status').textContent = `Kode ${code} disalin.`;
+    } catch (error) {
+      const field = document.createElement('textarea');
+      field.value = code;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.append(field);
+      field.select();
+      const copied = document.execCommand('copy');
+      field.remove();
+      document.getElementById('share-status').textContent = copied ? `Kode ${code} disalin.` : `Salin kode ini: ${code}`;
+    }
   }
 
-  async function stopSharing(expired) {
-    window.clearInterval(shareTimer);
-    shareTimer = 0;
+  function renderShareButtonState() {
+    const button = document.getElementById('share-schedule-open');
+    button.textContent = 'Bagikan jadwal';
+    button.classList.toggle('is-sharing', activeScheduleShares.length > 0);
+    button.setAttribute('aria-label', 'Bagikan jadwal');
+    const selectedId = document.getElementById('share-schedule-select').value;
+    document.getElementById('share-schedule-submit').disabled = !schedules.length || activeScheduleShares.some((share) => share.scheduleId === selectedId);
+  }
+
+  async function stopSharing(expired, requestedCode) {
     const headerButton = document.getElementById('share-schedule-open');
+    const target = activeScheduleShares.find((share) => share.code === requestedCode) || activeScheduleShares.find((share) => share.code === document.getElementById('share-code').textContent);
+    if (!target) return;
     headerButton.disabled = true;
-    const code = activeScheduleShare?.code || document.getElementById('share-code').textContent;
+    const code = target.code;
     if (code) {
       try { await callScheduleApi('stopScheduleShare', { code }); }
       catch (error) {
@@ -1578,25 +1640,23 @@
         if (!expired) {
           document.getElementById('share-status').textContent = `Gagal menghentikan berbagi: ${error.message}`;
           headerButton.disabled = false;
-          shareTimer = window.setInterval(updateShareCountdown, 1000);
           return;
         }
       }
     }
-    activeScheduleShare = null;
-    shareExpiresAt = 0;
+    activeScheduleShares = activeScheduleShares.filter((share) => share.code !== code);
     persistActiveScheduleShare();
     renderShareButtonState();
     renderSchedules();
     headerButton.disabled = false;
-    document.getElementById('share-result').hidden = true;
+    if (document.getElementById('share-code').textContent === code) document.getElementById('share-result').hidden = true;
     document.getElementById('share-status').textContent = expired ? 'Waktu berbagi habis. Data sementara telah dihapus.' : 'Berbagi dihentikan dan data sementara telah dihapus.';
+    if (!activeScheduleShares.length) { window.clearInterval(shareTimer); shareTimer = 0; }
   }
 
   async function shareSelectedSchedule() {
-    if (activeScheduleShare && activeScheduleShare.expiresAt > Date.now()) return;
     const schedule = schedules.find((item) => item.id === document.getElementById('share-schedule-select').value);
-    if (!schedule) return;
+    if (!schedule || activeScheduleShares.some((share) => share.scheduleId === schedule.id && share.expiresAt > Date.now())) return;
     const button = document.getElementById('share-schedule-submit');
     button.disabled = true;
     document.getElementById('share-status').textContent = 'Mengirim jadwal…';
@@ -1625,12 +1685,12 @@
       document.getElementById('share-code').textContent = result.code;
       document.getElementById('share-result').hidden = false;
       document.getElementById('share-status').textContent = 'Bagikan kode ini kepada penerima.';
-      activeScheduleShare = { scheduleId: schedule.id, code: result.code, expiresAt: Number(result.expiresAt) };
+      const shareRecord = { scheduleId: schedule.id, code: result.code, expiresAt: Number(result.expiresAt) };
+      activeScheduleShares = activeScheduleShares.filter((share) => share.scheduleId !== schedule.id);
+      activeScheduleShares.push(shareRecord);
       schedule.pulledBy = [];
       saveSchedules();
-      shareExpiresAt = activeScheduleShare.expiresAt;
       persistActiveScheduleShare();
-      window.clearInterval(shareTimer);
       document.getElementById('share-schedule-submit').disabled = true;
       renderShareButtonState();
       renderSchedules();
@@ -1640,23 +1700,17 @@
       trackSuccessfulAction('schedule_share_success', { scheduleName: schedule.title || 'Jadwal tanpa nama' });
     } catch (error) {
       document.getElementById('share-status').textContent = error.message;
-    } finally { button.disabled = Boolean(activeScheduleShare && activeScheduleShare.expiresAt > Date.now()); }
+    } finally { button.disabled = activeScheduleShares.some((share) => share.scheduleId === document.getElementById('share-schedule-select').value && share.expiresAt > Date.now()); }
   }
 
   function restoreActiveScheduleShare() {
-    if (!activeScheduleShare) {
+    if (!activeScheduleShares.length) {
       renderShareButtonState();
       return;
     }
-    if (activeScheduleShare.expiresAt <= Date.now()) {
-      stopSharing(true);
-      return;
-    }
-    document.getElementById('share-code').textContent = activeScheduleShare.code;
-    document.getElementById('share-schedule-submit').disabled = true;
+    activeScheduleShares.filter((share) => share.expiresAt <= Date.now()).forEach((share) => stopSharing(true, share.code));
     renderShareButtonState();
     updateShareCountdown();
-    syncSchedulePullers();
     shareTimer = window.setInterval(updateShareCountdown, 1000);
   }
 
@@ -1679,7 +1733,9 @@
       const rawSharerName = String(received.sharedByName || '').trim() || 'Pengguna';
       const sharerName = `${rawSharerName.charAt(0).toLocaleUpperCase('id')}${rawSharerName.slice(1)}`;
       const sourceTitle = String(received.title || 'Jadwal ibadah').replace(/\s*\(salinan(?:\s+dari[^)]*)?\)\s*$/i, '').trim() || 'Jadwal ibadah';
-      const imported = { ...received, id: `schedule_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, title: `${sourceTitle} (salinan dari ${sharerName})`, compactView: true, keyWatermarkEnabled: received.keyWatermarkEnabled === undefined ? true : Boolean(received.keyWatermarkEnabled), keyWatermarkSettings: normalizeKeyWatermarkSettings(received.keyWatermarkSettings), sharedIntro: received.intro && typeof received.intro === 'object' ? received.intro : null, songs: Array.isArray(received.songs) ? received.songs.map((song, index) => ({ ...song, entryId: `entry_${Date.now()}_${index}`, note: normalizeScheduleNote(song.note), overrides: song.overrides && typeof song.overrides === 'object' ? song.overrides : {} })) : [] };
+      const imported = { ...received, id: `schedule_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, title: `${sourceTitle} (salinan dari ${sharerName})`, compactView: true, keyWatermarkEnabled: received.keyWatermarkEnabled === undefined ? true : Boolean(received.keyWatermarkEnabled), keyWatermarkSettings: normalizeKeyWatermarkSettings(received.keyWatermarkSettings), sharedIntro: received.intro && typeof received.intro === 'object' ? received.intro : null, sections: Array.isArray(received.sections) ? received.sections.filter((section) => section && typeof section.id === 'string' && String(section.title || '').trim()).map((section) => { const title = String(section.title).trim(); return { id: section.id, title, color: normalizeScheduleSectionColor(section.color, title) }; }) : [], songs: Array.isArray(received.songs) ? received.songs.map((song, index) => ({ ...song, entryId: `entry_${Date.now()}_${index}`, sectionId: String(song.sectionId || ''), note: normalizeScheduleNote(song.note), overrides: song.overrides && typeof song.overrides === 'object' ? song.overrides : {} })) : [] };
+      ensureDefaultWorshipSection(imported);
+      reorderScheduleSongsBySections(imported);
       schedules.unshift(imported);
       schedulesDisabled = false;
       activeScheduleId = imported.id;
@@ -1719,8 +1775,9 @@
       const card = document.createElement('article');
       card.className = `schedule-card${schedule.id === activeScheduleId ? ' is-active-schedule' : ''}`;
       card.dataset.scheduleId = schedule.id;
-      const shareCountdown = activeScheduleShare && activeScheduleShare.scheduleId === schedule.id && activeScheduleShare.expiresAt > Date.now()
-        ? `<div class="schedule-share-status"><span>Jadwal dibagikan · kode ${escapeText(activeScheduleShare.code)}</span><strong data-schedule-share-countdown="${escapeText(schedule.id)}">${formatShareCountdown(Math.max(0, Math.ceil((activeScheduleShare.expiresAt - Date.now()) / 1000)))}</strong></div>`
+      const activeShare = activeScheduleShares.find((share) => share.scheduleId === schedule.id && share.expiresAt > Date.now());
+      const shareCountdown = activeShare
+        ? `<div class="schedule-share-status"><span>Jadwal dibagikan · kode <b>${escapeText(activeShare.code)}</b> · <strong data-schedule-share-countdown="${escapeText(schedule.id)}">${formatShareCountdown(Math.max(0, Math.ceil((activeShare.expiresAt - Date.now()) / 1000)))}</strong></span><span class="schedule-share-actions"><button type="button" data-schedule-share-copy="${escapeText(activeShare.code)}">Salin kode</button><button type="button" data-schedule-share-stop="${escapeText(activeShare.code)}">Berhenti bagikan</button></span></div>`
         : '';
       const pulledBy = formatSchedulePullers(schedule.pulledBy);
       card.innerHTML = `
@@ -1764,7 +1821,7 @@
     startButton.disabled = schedule.songs.length === 0;
     loadScheduleIntro(schedule.id);
     const list = document.getElementById('schedule-view-list');
-    const rows = schedule.songs.map((entry, index) => {
+    const renderSongRow = (entry, index, groupSongs, canMoveUp, canMoveDown, sectionColor = '') => {
       const song = getEffectiveScheduledSong(entry);
       const visibleNumber = displaySongNumber(song.number || entry.number);
       const sourceClass = String(entry.id || '').startsWith('local_') ? ' is-local-song' : ' is-database-song';
@@ -1772,21 +1829,33 @@
       const songLabel = [song.category || entry.category, visibleNumber, displaySongTitle({ ...song, title: song.title || entry.title })].filter(Boolean).join(' ');
       const scheduleNote = normalizeScheduleNote(entry.note);
       const fullSongLabel = `${songLabel}${song.key ? ` (${song.key})` : ''}${song.genre ? ` - ${song.genre}` : ''}${scheduleNote ? ` - ${scheduleNote}` : ''}`;
-      return `<li class="schedule-song-row${sourceClass}${entry.preWorship ? ' is-pre-worship' : ''}" data-entry-id="${escapeText(entry.entryId)}">
-        <div class="schedule-song-top-row"><span class="schedule-song-order">${index + 1}</span><button type="button" class="schedule-song-name" data-action="preview-song" title="Buka preview"><span class="schedule-song-full-name">${escapeText(fullSongLabel)}</span><span class="schedule-song-compact-name"><span class="schedule-song-compact-copy"><span class="schedule-song-compact-text">${escapeText(songLabel)}${song.key ? ` (${escapeText(song.key)})` : ''}${song.genre ? ` - ${escapeText(song.genre)}` : ''}</span>${scheduleNote ? `<span class="schedule-song-compact-note"><em> - ${escapeText(scheduleNote)}</em></span>` : ''}</span>${entry.preWorship ? '<span class="schedule-song-pre-label">(Pra)</span>' : ''}</span>${localAttribution}</button><button type="button" class="schedule-note-button${entry.note ? ' has-note' : ''}" data-action="edit-note" data-entry-id="${escapeText(entry.entryId)}" aria-label="${entry.note ? 'Edit catatan lagu' : 'Tambah catatan lagu'}" title="${entry.note ? 'Edit catatan' : 'Tambah catatan'}" aria-expanded="false">Catatan</button></div>
+      const sectionColorStyle = sectionColor ? ` style="--section-color:${normalizeScheduleSectionColor(sectionColor, '')}"` : '';
+      return `<li class="schedule-song-row${sourceClass}${sectionColor ? ' is-section-song' : ''}"${sectionColorStyle} data-entry-id="${escapeText(entry.entryId)}">
+        <div class="schedule-song-top-row"><span class="schedule-song-order">${index + 1}</span><button type="button" class="schedule-song-name" data-action="preview-song" title="Buka preview"><span class="schedule-song-full-name">${escapeText(fullSongLabel)}</span><span class="schedule-song-compact-name"><span class="schedule-song-compact-order">${index + 1}.</span><span class="schedule-song-compact-copy"><span class="schedule-song-compact-text">${escapeText(songLabel)}${song.key ? ` (${escapeText(song.key)})` : ''}${song.genre ? ` - ${escapeText(song.genre)}` : ''}</span>${scheduleNote ? `<span class="schedule-song-compact-note"><em> - ${escapeText(scheduleNote)}</em></span>` : ''}</span></span>${localAttribution}</button><button type="button" class="schedule-note-button${entry.note ? ' has-note' : ''}" data-action="edit-note" data-entry-id="${escapeText(entry.entryId)}" aria-label="${entry.note ? 'Edit catatan lagu' : 'Tambah catatan lagu'}" title="${entry.note ? 'Edit catatan' : 'Tambah catatan'}" aria-expanded="false">Catatan</button></div>
         <div class="schedule-song-bottom-row"><button type="button" class="schedule-drag-handle" aria-label="Seret untuk mengurutkan lagu" title="Seret untuk mengatur urutan">&#8942;</button><span class="schedule-song-actions">
-          <label class="pre-worship-toggle"><input type="checkbox" data-action="toggle-pre-worship" data-entry-id="${escapeText(entry.entryId)}" ${entry.preWorship ? 'checked' : ''}><span>Pra-ibadah</span></label>
           <button type="button" data-action="copy-to-my-songs" data-entry-id="${escapeText(entry.entryId)}" aria-label="Add to Laguku: ${escapeText(song.title || entry.title || '')}" title="Add to Laguku">Laguku</button>
-          <button type="button" data-action="move-up" data-entry-id="${escapeText(entry.entryId)}" aria-label="Pindahkan lagu ke atas" ${index === 0 ? 'disabled' : ''}>&#8593;</button>
-          <button type="button" data-action="move-down" data-entry-id="${escapeText(entry.entryId)}" aria-label="Pindahkan lagu ke bawah" ${index === schedule.songs.length - 1 ? 'disabled' : ''}>&#8595;</button>
+          <button type="button" data-action="move-up" data-entry-id="${escapeText(entry.entryId)}" aria-label="Pindahkan lagu ke atas" ${canMoveUp ? '' : 'disabled'}>&#8593;</button>
+          <button type="button" data-action="move-down" data-entry-id="${escapeText(entry.entryId)}" aria-label="Pindahkan lagu ke bawah" ${canMoveDown ? '' : 'disabled'}>&#8595;</button>
           <button type="button" data-action="edit-song" data-entry-id="${escapeText(entry.entryId)}" aria-label="Edit lagu di jadwal">&#9998;</button>
           <button type="button" class="remove-scheduled-song" data-action="remove-song" data-entry-id="${escapeText(entry.entryId)}" aria-label="Hapus lagu dari jadwal" title="Hapus lagu"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6m4-6v6M5 7l1 14h12l1-14M9 7V4h6v3"/></svg></button>
         </span></div>
         <div class="schedule-note-editor" data-note-editor="${escapeText(entry.entryId)}" hidden><label for="schedule-note-${escapeText(entry.entryId)}">Catatan lagu <span class="schedule-note-count">${normalizeScheduleNote(entry.note).trim() ? normalizeScheduleNote(entry.note).trim().split(/\s+/).length : 0}/20 kata</span></label><textarea id="schedule-note-${escapeText(entry.entryId)}" data-note-entry-id="${escapeText(entry.entryId)}" maxlength="300" rows="2" placeholder="Contoh: Intro Biola">${escapeText(entry.note || '')}</textarea><div class="schedule-note-actions"><button type="button" data-action="cancel-note" data-entry-id="${escapeText(entry.entryId)}">Batal</button><button type="button" class="schedule-note-save" data-action="save-note" data-entry-id="${escapeText(entry.entryId)}">Simpan catatan</button></div></div>
       </li>`;
-    }).join('');
-    list.innerHTML = `<article class="schedule-card" data-schedule-id="${escapeText(schedule.id)}">${schedule.songs.length
-      ? `<ol class="schedule-song-list">${rows}</ol>`
+    };
+    const rows = [];
+    const unsectioned = schedule.songs.filter((entry) => !entry.sectionId);
+    unsectioned.forEach((entry, index) => rows.push(renderSongRow(entry, index, unsectioned, index > 0, index < unsectioned.length - 1 || schedule.sections.length > 0)));
+    (schedule.sections || []).forEach((section, sectionIndex) => {
+      const sectionSongs = schedule.songs.filter((entry) => entry.sectionId === section.id);
+      const sectionColor = normalizeScheduleSectionColor(section.color, section.title);
+      rows.push(`<li class="schedule-section-row" style="--section-color:${sectionColor}" data-section-id="${escapeText(section.id)}"><strong>${escapeText(section.title)}</strong><span class="schedule-section-actions"><button type="button" data-section-action="up" aria-label="Pindahkan section ke atas" ${sectionIndex === 0 ? 'disabled' : ''}>&#8593;</button><button type="button" data-section-action="down" aria-label="Pindahkan section ke bawah" ${sectionIndex === schedule.sections.length - 1 ? 'disabled' : ''}>&#8595;</button><button type="button" data-section-action="edit" aria-label="Edit section">&#9998;</button><button type="button" data-section-action="remove" aria-label="Hapus section">&#215;</button></span></li>`);
+      sectionSongs.forEach((entry, index) => rows.push(renderSongRow(entry, index, sectionSongs,
+        index > 0 || sectionIndex > 0 || unsectioned.length > 0,
+        index < sectionSongs.length - 1 || sectionIndex < schedule.sections.length - 1, sectionColor)));
+    });
+    const rowsHtml = rows.join('');
+    list.innerHTML = `<article class="schedule-card" data-schedule-id="${escapeText(schedule.id)}">${schedule.songs.length || (schedule.sections || []).length
+      ? `<ol class="schedule-song-list">${rowsHtml}</ol>`
       : '<p class="schedule-no-songs">Belum ada lagu di jadwal ini. Tambahkan lagu dari koleksi menggunakan tombol +.</p>'}</article>`;
   }
 
@@ -2191,7 +2260,8 @@
 
   function addSchedule() {
     const date = todayString();
-    const schedule = { id: `schedule_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, title: 'Ibadah Baru', date, compactView: true, keyWatermarkEnabled: true, keyWatermarkSettings: defaultKeyWatermarkSettings(), songs: [] };
+    const scheduleId = `schedule_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const schedule = { id: scheduleId, title: 'Ibadah Baru', date, compactView: true, keyWatermarkEnabled: true, keyWatermarkSettings: defaultKeyWatermarkSettings(), sections: [{ id: `section_default_${scheduleId}`, title: 'Ibadah', color: defaultScheduleSectionColor('Ibadah') }], songs: [] };
     schedules.unshift(schedule);
     schedulesDisabled = false;
     activeScheduleId = schedule.id;
@@ -2216,7 +2286,8 @@
     if (!schedule || !song) return;
     const currentSchedule = schedules.find((item) => item.id === schedule.id);
     if (!currentSchedule) return;
-    currentSchedule.songs.push(createScheduledEntry(song));
+    ensureDefaultWorshipSection(currentSchedule);
+    currentSchedule.songs.push({ ...createScheduledEntry(song), sectionId: currentSchedule.sections?.at(-1)?.id || '' });
     currentSchedule.isOpen = true;
     if (saveSchedules()) trackSuccessfulAction('song_add_to_schedule_success', {
       scheduleName: currentSchedule.title || 'Jadwal tanpa nama',
@@ -2380,6 +2451,30 @@
     const scheduleIndex = schedules.findIndex((item) => item.id === card.dataset.scheduleId);
     if (scheduleIndex < 0) return;
     const schedule = schedules[scheduleIndex];
+    const sectionButton = event.target.closest('[data-section-action]');
+    if (sectionButton) {
+      const sectionRow = sectionButton.closest('[data-section-id]');
+      const sectionIndex = schedule.sections.findIndex((item) => item.id === sectionRow?.dataset.sectionId);
+      if (sectionIndex < 0) return;
+      const sectionAction = sectionButton.dataset.sectionAction;
+      if (sectionAction === 'edit') { openScheduleSectionDialog(schedule.sections[sectionIndex].id); return; }
+      if (sectionAction === 'remove') {
+        const previousSectionId = sectionIndex > 0 ? schedule.sections[sectionIndex - 1].id : '';
+        const removed = schedule.sections.splice(sectionIndex, 1)[0];
+        schedule.songs.forEach((entry) => { if (entry.sectionId === removed.id) entry.sectionId = previousSectionId; });
+        ensureDefaultWorshipSection(schedule);
+      } else {
+        const targetIndex = sectionAction === 'up' ? sectionIndex - 1 : sectionIndex + 1;
+        if (targetIndex < 0 || targetIndex >= schedule.sections.length) return;
+        [schedule.sections[sectionIndex], schedule.sections[targetIndex]] = [schedule.sections[targetIndex], schedule.sections[sectionIndex]];
+      }
+      reorderScheduleSongsBySections(schedule);
+      saveSchedules();
+      renderSchedules();
+      renderScheduleView(schedule.id);
+      refreshScheduleTargetControls();
+      return;
+    }
     if (preWorshipCheckbox) {
       const entry = schedule.songs.find((item) => item.entryId === preWorshipCheckbox.dataset.entryId);
       if (!entry) return;
@@ -2456,8 +2551,32 @@
       const index = schedule.songs.findIndex((item) => item.entryId === button.dataset.entryId);
       if (index < 0) return;
       if (action === 'remove-song') schedule.songs.splice(index, 1);
-      if (action === 'move-up' && index > 0) [schedule.songs[index - 1], schedule.songs[index]] = [schedule.songs[index], schedule.songs[index - 1]];
-      if (action === 'move-down' && index < schedule.songs.length - 1) [schedule.songs[index + 1], schedule.songs[index]] = [schedule.songs[index], schedule.songs[index + 1]];
+      if (action === 'move-up' || action === 'move-down') {
+        const entry = schedule.songs[index];
+        const groupSongs = schedule.songs.filter((item) => String(item.sectionId || '') === String(entry.sectionId || ''));
+        const groupIndex = groupSongs.findIndex((item) => item.entryId === entry.entryId);
+        const movingUp = action === 'move-up';
+        if (movingUp && groupIndex > 0) {
+          const adjacentIndex = schedule.songs.findIndex((item) => item.entryId === groupSongs[groupIndex - 1].entryId);
+          [schedule.songs[adjacentIndex], schedule.songs[index]] = [schedule.songs[index], schedule.songs[adjacentIndex]];
+        } else if (!movingUp && groupIndex < groupSongs.length - 1) {
+          const adjacentIndex = schedule.songs.findIndex((item) => item.entryId === groupSongs[groupIndex + 1].entryId);
+          [schedule.songs[adjacentIndex], schedule.songs[index]] = [schedule.songs[index], schedule.songs[adjacentIndex]];
+        } else if (movingUp && entry.sectionId) {
+          const sectionIndex = schedule.sections.findIndex((section) => section.id === entry.sectionId);
+          const previousSection = sectionIndex > 0 ? schedule.sections[sectionIndex - 1].id : '';
+          const unsectioned = schedule.songs.some((item) => !item.sectionId);
+          if (sectionIndex > 0 || unsectioned) entry.sectionId = previousSection;
+          reorderScheduleSongsBySections(schedule);
+        } else if (!movingUp) {
+          const sectionIndex = entry.sectionId ? schedule.sections.findIndex((section) => section.id === entry.sectionId) : -1;
+          const nextSection = entry.sectionId
+            ? schedule.sections[sectionIndex + 1]
+            : schedule.sections[0];
+          if (nextSection) entry.sectionId = nextSection.id;
+          reorderScheduleSongsBySections(schedule);
+        }
+      }
     } else {
       return;
     }
@@ -2649,6 +2768,50 @@
     editingEntry = null;
   }
 
+  function openScheduleSectionDialog(sectionId = '') {
+    const schedule = schedules.find((item) => item.id === viewedScheduleId);
+    if (!schedule) return;
+    editingScheduleSectionId = sectionId;
+    const section = schedule.sections.find((item) => item.id === sectionId);
+    const typeSelect = document.getElementById('schedule-section-type');
+    const customField = document.getElementById('schedule-section-custom-field');
+    const customInput = document.getElementById('schedule-section-custom');
+    const colorInput = document.getElementById('schedule-section-color');
+    const knownTitles = ['Pra-Ibadah', 'Ibadah', 'Setelah Ibadah'];
+    typeSelect.value = section && knownTitles.includes(section.title) ? section.title : section ? 'Lainnya' : 'Pra-Ibadah';
+    customInput.value = section && !knownTitles.includes(section.title) ? section.title : '';
+    customField.hidden = typeSelect.value !== 'Lainnya';
+    customInput.required = !customField.hidden;
+    colorInput.value = normalizeScheduleSectionColor(section?.color, section?.title || typeSelect.value);
+    document.getElementById('schedule-section-dialog-title').textContent = section ? 'Edit Section' : 'Tambah Section';
+    document.getElementById('schedule-section-status').textContent = '';
+    document.getElementById('schedule-section-dialog').showModal();
+    if (typeSelect.value === 'Lainnya') customInput.focus();
+  }
+
+  function saveScheduleSection(event) {
+    event.preventDefault();
+    const schedule = schedules.find((item) => item.id === viewedScheduleId);
+    if (!schedule) return;
+    const type = document.getElementById('schedule-section-type').value;
+    const title = type === 'Lainnya' ? document.getElementById('schedule-section-custom').value.trim() : type;
+    if (!title) {
+      document.getElementById('schedule-section-status').textContent = 'Masukkan nama section.';
+      document.getElementById('schedule-section-custom').focus();
+      return;
+    }
+    const section = schedule.sections.find((item) => item.id === editingScheduleSectionId);
+    const color = normalizeScheduleSectionColor(document.getElementById('schedule-section-color').value, title);
+    if (section) Object.assign(section, { title, color });
+    else schedule.sections.push({ id: `section_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`, title, color });
+    reorderScheduleSongsBySections(schedule);
+    saveSchedules();
+    renderSchedules();
+    renderScheduleView(schedule.id);
+    document.getElementById('schedule-section-dialog').close();
+    editingScheduleSectionId = '';
+  }
+
   function handleScheduleDragStart(event) {
     const handle = event.target.closest('.schedule-drag-handle');
     if (!handle) return;
@@ -2679,7 +2842,7 @@
     if (schedule) {
       const byId = new Map(schedule.songs.map((entry) => [entry.entryId, entry]));
       const ordered = [...card.querySelectorAll('.schedule-song-row')].map((item) => byId.get(item.dataset.entryId)).filter(Boolean);
-      if (ordered.length === schedule.songs.length) schedule.songs = ordered;
+      if (ordered.length === schedule.songs.length) { schedule.songs = ordered; reorderScheduleSongsBySections(schedule); }
       saveSchedules();
     }
     draggedRow = null;
@@ -6490,10 +6653,6 @@
   document.getElementById('create-schedule').addEventListener('click', addSchedule);
   document.getElementById('deactivate-schedule').addEventListener('click', deactivateAllSchedules);
   document.getElementById('share-schedule-open').addEventListener('click', () => {
-    if (activeScheduleShare && activeScheduleShare.expiresAt > Date.now()) {
-      stopSharing(false);
-      return;
-    }
     fillShareSchedules();
     document.getElementById('share-result').hidden = true;
     document.getElementById('share-status').textContent = '';
@@ -6504,6 +6663,8 @@
   document.querySelector('[data-close-share]').addEventListener('click', () => shareDialog.close());
   document.querySelector('[data-close-pull]').addEventListener('click', () => pullDialog.close());
   document.getElementById('share-schedule-submit').addEventListener('click', shareSelectedSchedule);
+  document.getElementById('share-schedule-select').addEventListener('change', renderShareButtonState);
+  document.getElementById('copy-share-code').addEventListener('click', () => copyScheduleShareCode(document.getElementById('share-code').textContent));
   document.getElementById('minimize-share-dialog').addEventListener('click', () => shareDialog.close());
   document.getElementById('share-schedule-options').addEventListener('click', (event) => {
     const choice = event.target.closest('[data-schedule-id]');
@@ -6525,7 +6686,13 @@
     const spaceAbove = bounds.top;
     picker.classList.toggle('opens-up', spaceBelow < Math.min(220, window.innerHeight * 0.35) && spaceAbove > spaceBelow);
   });
-  document.getElementById('stop-sharing').addEventListener('click', () => stopSharing(false));
+  document.getElementById('stop-sharing').addEventListener('click', () => stopSharing(false, document.getElementById('share-code').textContent));
+  scheduleList.addEventListener('click', (event) => {
+    const stopButton = event.target.closest('[data-schedule-share-stop]');
+    if (stopButton) { event.stopPropagation(); stopSharing(false, stopButton.dataset.scheduleShareStop); return; }
+    const copyButton = event.target.closest('[data-schedule-share-copy]');
+    if (copyButton) { event.stopPropagation(); copyScheduleShareCode(copyButton.dataset.scheduleShareCopy); }
+  });
   document.getElementById('pull-schedule-submit').addEventListener('click', pullSharedSchedule);
   document.getElementById('pull-schedule-code').addEventListener('input', (event) => { event.target.value = event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3); });
   scheduleList.addEventListener('click', handleScheduleClick);
@@ -6599,6 +6766,17 @@
   });
   scheduleViewDialog.addEventListener('close', () => document.body.classList.remove('schedule-view-open'));
   document.getElementById('add-schedule-intro').addEventListener('click', openScheduleIntroForm);
+  document.getElementById('add-schedule-section').addEventListener('click', () => openScheduleSectionDialog());
+  document.getElementById('schedule-section-form').addEventListener('submit', saveScheduleSection);
+  document.getElementById('schedule-section-type').addEventListener('change', (event) => {
+    const customField = document.getElementById('schedule-section-custom-field');
+    customField.hidden = event.target.value !== 'Lainnya';
+    document.getElementById('schedule-section-custom').required = !customField.hidden;
+    document.getElementById('schedule-section-color').value = defaultScheduleSectionColor(event.target.value);
+    if (!customField.hidden) document.getElementById('schedule-section-custom').focus();
+  });
+  document.getElementById('close-schedule-section').addEventListener('click', () => document.getElementById('schedule-section-dialog').close());
+  document.getElementById('cancel-schedule-section').addEventListener('click', () => document.getElementById('schedule-section-dialog').close());
   refreshScheduleIntroButton.addEventListener('click', () => {
     const scheduleId = viewedScheduleId;
     const latestIntro = pendingScheduleIntroUpdates[scheduleId];
@@ -6798,6 +6976,29 @@
     void downloadAllOfflineImages();
   };
   document.addEventListener('visibilitychange', resumeOfflineDownload);
+
+  // Keep the display awake while Songbook is visible; release it when the
+  // app is backgrounded so the device returns to its normal power behavior.
+  let appWakeLock = null;
+  async function syncAppWakeLock() {
+    if (document.visibilityState !== 'visible' || !('wakeLock' in navigator)) {
+      if (appWakeLock) {
+        try { await appWakeLock.release(); } catch (error) {}
+        appWakeLock = null;
+      }
+      return;
+    }
+    if (appWakeLock) return;
+    try {
+      appWakeLock = await navigator.wakeLock.request('screen');
+      appWakeLock.addEventListener('release', () => { appWakeLock = null; });
+    } catch (error) {
+      // Some browsers require a secure context or may deny the request.
+      console.info('Layar selalu aktif tidak tersedia di browser ini.', error);
+    }
+  }
+  document.addEventListener('visibilitychange', syncAppWakeLock);
+  syncAppWakeLock();
   window.addEventListener('online', resumeOfflineDownload);
   filters.replaceChildren();
   const initialAppView = currentSidebarOrder()[0] || 'collection';
