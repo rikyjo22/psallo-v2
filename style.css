@@ -392,6 +392,28 @@ html,body{height:100%;overflow:hidden}
 :root[data-theme="dark"] .schedule-view-list .schedule-song-row.is-section-song:hover,:root[data-theme="dark"] .schedule-view-list .schedule-song-row.is-section-song:focus-within{background:color-mix(in srgb,var(--section-color) 30%,var(--surface,#202a23))}
 .schedule-song-compact-order{display:none}
 .schedule-view-dialog.is-compact .schedule-song-compact-order{display:inline-flex;flex:0 0 auto;margin-right:4px;color:var(--green);font-weight:800;white-space:nowrap}
+.score-image-dialog.has-schedule-section{background:color-mix(in srgb,var(--score-section-color) 20%,#fff)}
+.score-image-top-actions .score-general-song-position{max-width:42vw;overflow:hidden;text-overflow:ellipsis;text-align:center}
+@media(max-width:600px){.score-image-top-actions .score-general-song-position{max-width:34vw;padding-right:6px;padding-left:6px;font-size:8px}}
+.score-image-dialog.is-default-ibadah{background:#000}
+.score-image-top-actions{flex-wrap:wrap}
+.score-general-navigation{order:2;display:flex;flex:0 0 100%;width:100%;align-items:stretch;gap:8px;pointer-events:auto}
+.score-general-navigation[hidden]{display:none!important}
+.score-image-top-actions>#score-intro-back-button{order:0}
+.score-image-top-actions>#close-score-image{order:1;margin-left:auto}
+.score-general-navigation>button,.score-general-navigation>.score-general-song-position{display:flex;flex:1 1 0;min-width:0;min-height:50px;align-items:center;justify-content:center;border-radius:12px;padding:7px 9px;text-align:center;white-space:normal;overflow-wrap:anywhere;line-height:1.2}
+.score-general-navigation>.score-general-song-position{max-width:none;font-size:11px}
+.score-general-navigation>.score-general-song-position{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.score-general-navigation>button{font-size:11px}
+.score-general-navigation>#score-next-general-song-button{gap:4px}
+.score-image-top-actions .score-general-navigation>button{position:static;flex:1 1 0;max-width:none;min-height:50px;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+.score-image-top-actions .score-general-navigation>#score-next-general-song-button .score-song-button-label{overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:600px){.score-general-navigation{gap:5px}.score-general-navigation>button,.score-general-navigation>.score-general-song-position{min-height:52px;padding:7px 6px;font-size:10px}.score-general-navigation>.score-general-song-position{font-size:9px}.score-image-top-actions>#close-score-image{min-height:34px}}
+.score-image-top-actions .score-general-navigation>button,.score-image-top-actions .score-general-navigation>.score-general-song-position{height:auto;max-height:none;overflow:visible!important;text-overflow:clip!important;white-space:normal!important;overflow-wrap:anywhere;word-break:normal;line-height:1.25}
+.score-image-top-actions .score-general-navigation>.score-general-song-position{border:0;background:transparent;padding:5px 8px;color:#fff;font-size:12px;font-weight:800;text-shadow:0 1px 4px #000;box-shadow:none}
+.score-image-top-actions .score-general-navigation>#score-next-general-song-button .score-song-button-label{display:block;min-width:0;overflow:visible!important;text-overflow:clip!important;white-space:normal!important;overflow-wrap:anywhere;word-break:normal}
+.schedule-view-dialog.is-compact .schedule-section-row{min-height:24px;margin:2px 0;padding:2px 7px}
+.schedule-view-dialog.is-compact .schedule-section-row>strong{font-size:8px;letter-spacing:.03em}
 @media(max-width:600px){.schedule-share-status{align-items:flex-start;flex-direction:column}.schedule-share-actions{width:100%}.schedule-share-actions button{flex:1}.share-result>#copy-share-code{width:100%}}
 .schedule-pullers{display:block;margin-top:5px;color:#4d7057;font-size:9px;font-weight:600;letter-spacing:0;line-height:1.35}
 .share-result-actions{display:flex;justify-content:center;gap:8px;margin-top:10px}.share-result-actions button{margin-top:0}.share-result-actions .schedule-refresh-songs,.share-result-actions .schedule-delete{min-height:34px}

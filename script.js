@@ -2627,7 +2627,32 @@
         persistScheduleIntroCache();
       } catch (error) { console.warn('Intro jadwal tidak dapat dimuat:', error); }
     }
-    const queue = schedule.songs.map((item) => ({ ...getEffectiveScheduledSong(item), preWorship: Boolean(item.preWorship), scheduleNote: normalizeScheduleNote(item.note), scheduleIntro: intro, scheduleKeyWatermark: Boolean(schedule.keyWatermarkEnabled), scheduleKeyWatermarkSettings: preferredKeyWatermarkSettings || normalizeKeyWatermarkSettings(schedule.keyWatermarkSettings) }));
+    const sectionCounts = new Map();
+    schedule.songs.forEach((item) => {
+      const key = String(item.sectionId || '');
+      sectionCounts.set(key, (sectionCounts.get(key) || 0) + 1);
+    });
+    const sectionPositions = new Map();
+    const queue = schedule.songs.map((item) => {
+      const sectionId = String(item.sectionId || '');
+      const section = (schedule.sections || []).find((candidate) => candidate.id === sectionId);
+      const sectionPosition = (sectionPositions.get(sectionId) || 0) + 1;
+      sectionPositions.set(sectionId, sectionPosition);
+      return {
+        ...getEffectiveScheduledSong(item),
+        preWorship: Boolean(item.preWorship),
+        scheduleNote: normalizeScheduleNote(item.note),
+        scheduleIntro: intro,
+        scheduleKeyWatermark: Boolean(schedule.keyWatermarkEnabled),
+        scheduleKeyWatermarkSettings: preferredKeyWatermarkSettings || normalizeKeyWatermarkSettings(schedule.keyWatermarkSettings),
+        scheduleSectionTitle: section?.title || '',
+        scheduleSectionColor: section ? normalizeScheduleSectionColor(section.color, section.title) : '',
+        scheduleSectionIsDefaultIbadah: Boolean(section && section.title === 'Ibadah'
+          && normalizeScheduleSectionColor(section.color, section.title) === defaultScheduleSectionColor('Ibadah')),
+        scheduleSectionPosition: sectionPosition,
+        scheduleSectionCount: sectionCounts.get(sectionId) || 0
+      };
+    });
     const index = schedule.songs.findIndex((item) => item.entryId === entry.entryId);
     if (index >= 0) {
       if (startImmediately) {
@@ -5239,6 +5264,12 @@
 
   function renderFullScoreImage() {
     scoreImageDialog.classList.toggle('is-pre-worship', scoreImageMode === 'score' && Boolean(currentPreviewSong?.preWorship));
+    const sectionColor = scoreImageMode === 'score' ? String(currentPreviewSong?.scheduleSectionColor || '') : '';
+    const hasSectionColor = /^#[0-9a-f]{6}$/i.test(sectionColor);
+    scoreImageDialog.classList.toggle('has-schedule-section', hasSectionColor);
+    scoreImageDialog.classList.toggle('is-default-ibadah', scoreImageMode === 'score' && Boolean(currentPreviewSong?.scheduleSectionIsDefaultIbadah));
+    if (hasSectionColor) scoreImageDialog.style.setProperty('--score-section-color', sectionColor);
+    else scoreImageDialog.style.removeProperty('--score-section-color');
     const file = activeScoreFiles[activeScoreIndex];
     const onlineUrls = scoreImageOnlineCandidates(file);
     if (!scoreImageLocalUrl(file) && !scoreImageId(file) && !onlineUrls.length) return;
@@ -5288,6 +5319,7 @@
     scorePreviousGeneralSongButton.title = previousSongLabel ? `Sebelumnya: ${previousSongLabel}` : 'Partitur sebelumnya';
     scorePreviousGeneralSongButton.setAttribute('aria-label', scorePreviousGeneralSongButton.title);
     updateGeneralSongPosition();
+    document.getElementById('score-general-navigation').hidden = showingIntro || !introGeneralNavigationActive;
     if (showingIntro) scoreGeneralSongPosition.hidden = true;
     scoreNextGeneralSongButton.hidden = showingIntro || !introGeneralNavigationActive || nextSongIndex < 0;
     const nextSongLabel = formatScoreSongLabel(currentPreviewSongs[nextSongIndex]);
@@ -5393,6 +5425,11 @@
     if (!introGeneralNavigationActive || !song) {
       scoreGeneralSongPosition.hidden = true;
       scoreGeneralSongPosition.textContent = '';
+      return;
+    }
+    if (song.scheduleSectionTitle && song.scheduleSectionPosition && song.scheduleSectionCount) {
+      scoreGeneralSongPosition.textContent = `${song.scheduleSectionTitle} ${song.scheduleSectionPosition}/${song.scheduleSectionCount}`;
+      scoreGeneralSongPosition.hidden = false;
       return;
     }
     const isPreWorship = Boolean(song.preWorship);
