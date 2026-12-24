@@ -418,6 +418,8 @@ html,body{height:100%;overflow:hidden}
 .schedule-pullers{display:block;margin-top:5px;color:#4d7057;font-size:9px;font-weight:600;letter-spacing:0;line-height:1.35}
 .share-result-actions{display:flex;justify-content:center;gap:8px;margin-top:10px}.share-result-actions button{margin-top:0}.share-result-actions .schedule-refresh-songs,.share-result-actions .schedule-delete{min-height:34px}
 @media(max-width:600px){.schedule-share-status{font-size:9px}.schedule-share-status strong{font-size:11px}.share-result-actions{flex-wrap:wrap}.schedule-heading-actions .schedule-secondary-button.is-sharing{flex:1 0 100%}}
+.score-image-dialog.has-schedule-section:not(.is-default-ibadah){background-color:color-mix(in srgb,var(--score-section-color) 20%,#000)!important}
+.score-image-dialog.is-default-ibadah{background-color:#000!important}
 .font-size-field{grid-template-columns:minmax(0,1fr) auto;align-items:center}.font-size-field output{color:var(--green);font-size:11px;font-weight:700}.font-size-field .font-size-slider{grid-column:1/-1;width:100%;height:24px;min-height:24px;margin:0;border:0;background:transparent;padding:0;accent-color:var(--green);cursor:pointer}
 .schedule-field .optional-hint{margin-top:-3px;color:var(--muted);font-size:10px;font-weight:400;letter-spacing:0;line-height:1.35}
 
